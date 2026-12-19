@@ -161,6 +161,7 @@ function saveS(org){try{localStorage.setItem('cellmap_student_v1',JSON.stringify
 const now=()=>new Date().toISOString();
 async function pushGroup(){if(!sb||!S.code)return;const{error}=await sb.from('cm_groups').upsert({code:S.code,name:S.group.name,members:S.group.members,placements:S.placements,updated_by:CID,updated_at:now()});if(error){console.error(error);toast('⚠ 서버 저장 실패 — 인터넷을 확인하세요')}}
 async function pushCard(org){if(!sb||!S.code||!S.cards[org])return;const{error}=await sb.from('cm_cards').upsert({group_code:S.code,org,data:S.cards[org],updated_by:CID,updated_at:now()});if(error){console.error(error);toast('⚠ 서버 저장 실패 — 인터넷을 확인하세요')}}
+async function claimCard(org,card){if(!sb||!S.code)return true;const{error}=await sb.from('cm_cards').insert({group_code:S.code,org,data:card,updated_by:CID,updated_at:now()});if(!error)return true;if(error.code==='23505')return false;console.error(error);toast('⚠ 서버 저장 실패 — 인터넷을 확인하세요');return true}
 async function dropCard(org){if(!sb||!S.code)return;await sb.from('cm_cards').delete().eq('group_code',S.code).eq('org',org)}
 async function pullGroup(){if(!sb||!S.code)return false;
  const[g,c]=await Promise.all([sb.from('cm_groups').select('*').eq('code',S.code).maybeSingle(),sb.from('cm_cards').select('*').eq('group_code',S.code)]);
@@ -168,7 +169,8 @@ async function pullGroup(){if(!sb||!S.code)return false;
  S.group={name:g.data.name,members:g.data.members||''};S.placements=g.data.placements&&g.data.placements.animal?g.data.placements:{animal:{},plant:{}};
  S.cards={};c.data.forEach(r=>S.cards[r.org]=r.data);saveS();return true}
 let chan=null,pendingRender=false;
-function softRender(){if(mode!=='student')return;const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)){pendingRender=true;return}render()}
+let drawOrgs=null;
+function softRender(){if(mode!=='student')return;const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)){if(tab===0&&drawOrgs&&$('#og'))drawOrgs();else pendingRender=true;return}render()}
 document.addEventListener('focusout',()=>{if(pendingRender){pendingRender=false;setTimeout(()=>{const a=document.activeElement;if(!(a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)))render()},50)}});
 function subscribe(){if(!sb||!S.code)return;if(chan)sb.removeChannel(chan);
  chan=sb.channel('grp'+S.code+CID)
@@ -179,7 +181,7 @@ function subscribe(){if(!sb||!S.code)return;if(chan)sb.removeChannel(chan);
    S.group.members=r.members||'';if(r.placements&&r.placements.animal)S.placements=r.placements;
    try{localStorage.setItem('cellmap_student_v1',JSON.stringify(S))}catch(e){}softRender()})
  .subscribe()}
-async function resume(){if(sb&&S.code){if(await pullGroup())subscribe();else toast('⚠ 서버에서 모둠을 불러오지 못했어요 (이 기기에 저장된 내용을 보여줘요)');render()}}
+async function resume(){if(sb&&S.code){subscribe();if(await pullGroup()){}else toast('⚠ 서버에서 모둠을 불러오지 못했어요 (이 기기에 저장된 내용을 보여줘요)');render()}}
 async function fetchAll(){if(!sb)return toast('서버에 연결할 수 없어요');
  const[g,c]=await Promise.all([sb.from('cm_groups').select('*').order('created_at'),sb.from('cm_cards').select('*')]);
  if(g.error||c.error){console.error(g.error||c.error);return toast('⚠ 서버에서 불러오기 실패')}
@@ -219,10 +221,12 @@ function vGroup(){
  if(srv)$('#me').oninput=e=>{S.me=e.target.value.trim();saveS()};else $('#gm').oninput=e=>{S.group.members=e.target.value;saveS()};
  $('#lv').onclick=()=>{if(!confirm('이 기기에서 모둠 연결을 끊을까요? (서버에 저장된 내용은 그대로 있어요)'))return;if(chan&&sb)sb.removeChannel(chan);S={group:{name:'',members:''},cards:{},placements:{animal:{},plant:{}},code:'',me:'',local:false};saveS();render()};
  const draw=()=>{$('#og').innerHTML=ORGS.map(o=>{const c=S.cards[o.id],mine=c&&isMine(c);return `<div class="org ${c?'mine':''}" data-o="${o.id}" style="${c&&!mine?'opacity:.7;background:#eef':''}"><div class="em">${o.em}</div><b>${o.name}</b><div class="mut">${c?(srv?esc(c.author)||'?':''):(o.a&&o.p?'동물·식물':o.a?'동물 세포':'식물 세포')}</div>${c?`<span class="bd">${isDone(c)?'✅':'✏️'}</span>`:''}</div>`}).join('');$('#cnt').textContent=Object.keys(S.cards).length+'/12 맡음'};
- draw();$('#og').onclick=e=>{const d=e.target.closest('.org');if(!d)return;const id=d.dataset.o,c=S.cards[id];
+ draw();drawOrgs=draw;$('#og').onclick=e=>{const d=e.target.closest('.org');if(!d)return;const id=d.dataset.o,c=S.cards[id];
   if(srv&&!S.me)return toast('먼저 내 이름을 써 주세요');
   if(c){if(!isMine(c))return toast(c.author+' 학생이 맡은 소기관이에요');if(c.structure||c.func||c.feature||c.img){if(!confirm('이미 작성한 내용이 있어요. 정말 취소할까요?'))return}delete S.cards[id];delete S.placements.animal[id];delete S.placements.plant[id];dropCard(id);saveS()}
-  else{S.cards[id]={author:S.me,img:'',structure:'',func:'',feature:'',source:''};edOrg=id;saveS(id)}
+  else{const card={author:S.me,img:'',structure:'',func:'',feature:'',source:''};
+   if(srv){claimCard(id,card).then(ok=>{if(!ok){toast('방금 다른 모둠원이 먼저 맡았어요');pullGroup().then(()=>render())}});}
+   S.cards[id]=card;edOrg=id;saveS()}
   draw()}}
 function vJoin(){
  H(`<div class="panel"><h2>모둠 시작하기</h2><div class="row">
@@ -236,8 +240,9 @@ function vJoin(){
    if(error.code!=='23505'){console.error(error);return toast('⚠ 만들기 실패 — 인터넷을 확인하세요')}}};
  $('#jn').onclick=async()=>{if(!sb)return toast('서버에 연결할 수 없어요');const code=$('#jc').value.trim();if(!/^\d{4}$/.test(code))return toast('4자리 숫자를 써 주세요');
   const old=S;S={group:{name:'',members:''},cards:{},placements:{animal:{},plant:{}},code,me:'',local:false};
-  if(!await pullGroup()){S=old;return toast('그 코드의 모둠을 찾을 수 없어요')}
-  saveS();subscribe();toast('모둠에 들어왔어요!');render()}}
+  subscribe();
+  if(!await pullGroup()){if(chan)sb.removeChannel(chan);S=old;return toast('그 코드의 모둠을 찾을 수 없어요')}
+  saveS();toast('모둠에 들어왔어요!');render()}}
 
 /* ===== 학생 ② 카드 ===== */
 function vCard(){
